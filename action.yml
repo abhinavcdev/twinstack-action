@@ -1,0 +1,40 @@
+name: Twinstack
+description: Test your AI agent against stateful copies of Gmail, Slack, Stripe, Linear and more, and report on the pull request.
+author: Twinstack
+branding: { icon: check-circle, color: orange }
+inputs:
+  api-key:
+    description: Your Twinstack API key, from a repository secret.
+    required: true
+  config:
+    description: Path to the config file.
+    default: twinstack.yml
+  agent:
+    description: Command that runs your agent once. Overrides `agent` in the config file.
+  scenarios:
+    description: Scenario ids, globs, tags or files, one per line. Overrides `scenarios` in the config file.
+  trials:
+    description: Times to run each scenario. Overrides `trials` in the config file.
+  min-pass-rate:
+    description: Share of trials that must pass, from 0 to 1. Overrides `min_pass_rate` in the config file.
+  fail-on:
+    description: "`any` failure, or only a `regression` from the base branch. Overrides `fail_on` in the config file."
+  comment:
+    description: Comment the results on the pull request. Needs `pull-requests write` permission.
+    default: "true"
+  github-token:
+    description: Token used for the comment.
+    default: ${{ github.token }}
+  base-url:
+    description: Twinstack API to use.
+    default: https://api.twinstack.dev
+outputs:
+  passed:
+    description: "`true` when nothing blocks the pull request."
+  pass-rate:
+    description: Share of scenarios that passed, from 0 to 1.
+  report:
+    description: Path of the full results as JSON.
+runs:
+  using: node24
+  main: dist/index.cjs
