@@ -27109,7 +27109,9 @@ var ConfigSchema = external_exports.strictObject({
   concurrency: external_exports.coerce.number().int().min(1).max(20).default(2),
   timeout: duration3.default(6e5),
   /** any: every scenario must reach min_pass_rate. regression: scenarios already failing on the base branch are reported only. */
-  fail_on: external_exports.enum(["any", "regression"]).default("any")
+  fail_on: external_exports.enum(["any", "regression"]).default("any"),
+  /** What to do when no check failed but the judge couldn't decide about a message. warn: say so and pass. fail: count it as a failure. */
+  needs_review: external_exports.enum(["warn", "fail"]).default("warn")
 });
 function loadConfig(file2, overrides = {}) {
   const set2 = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== void 0 && v !== "" && !(Array.isArray(v) && !v.length)));
@@ -27139,29 +27141,32 @@ var pct = (n) => `${Math.round(n * 100)}%`;
 var cell = (s) => s.replace(/\s+/g, " ").replace(/[\\|<>`*_[\]]/g, (c) => `\\${c}`).replace(/@/g, "@\u200B").slice(0, 300);
 var CHANGE = { regressed: "\u{1F53B} regressed", fixed: "\u{1F389} fixed", "still failing": "still failing", new: "no earlier result", same: "" };
 function headline(r) {
-  const ok = r.scenarios.filter((s) => s.ok).length;
-  return `${ok} of ${r.scenarios.length} scenarios passed`;
+  const ok = r.scenarios.filter((s) => s.ok && !s.review).length;
+  const review = r.scenarios.filter((s) => s.review).length;
+  return `${ok} of ${r.scenarios.length} scenarios passed${review ? `, ${review} ${review === 1 ? "needs" : "need"} review` : ""}`;
 }
 function markdownReport(r) {
   const many = r.trials > 1;
   const failing = r.scenarios.filter((s) => !s.ok);
   const compared = r.scenarios.some((s) => s.baseline !== null);
-  const lines = [`### ${r.pass ? "\u2705" : "\u274C"} Twinstack: ${headline(r)}`, ""];
+  const lines = [`### ${!r.pass ? "\u274C" : r.scenarios.some((s) => s.review) ? "\u26A0\uFE0F" : "\u2705"} Twinstack: ${headline(r)}`, ""];
   lines.push(`| | Scenario |${many ? " Passed |" : ""}${compared ? ` On \`${r.context.base ?? "base"}\` |` : ""} |`, `|---|---|${many ? "---|" : ""}${compared ? "---|" : ""}---|`);
-  for (const s of [...failing, ...r.scenarios.filter((x) => x.ok)]) {
-    const url2 = (s.trials.find((t) => !t.pass) ?? s.trials[0])?.url;
-    lines.push(`| ${s.ok ? "\u2705" : "\u274C"} | ${cell(s.title)}<br><sub>${cell(s.id)}</sub> |${many ? ` ${s.passed}/${s.trials.length} |` : ""}${compared ? ` ${s.baseline === null ? "\u2013" : pct(s.baseline)} |` : ""} ${[compared || s.change !== "new" ? CHANGE[s.change] : "", url2 ? `[timeline](${url2})` : ""].filter(Boolean).join(" \xB7 ")} |`);
+  for (const s of [...failing, ...r.scenarios.filter((x) => x.review), ...r.scenarios.filter((x) => x.ok && !x.review)]) {
+    const url2 = (s.trials.find((t) => !t.pass) ?? s.trials.find((t) => t.review) ?? s.trials[0])?.url;
+    lines.push(`| ${!s.ok ? "\u274C" : s.review ? "\u26A0\uFE0F" : "\u2705"} | ${cell(s.title)}<br><sub>${cell(s.id)}</sub> |${many ? ` ${s.passed}/${s.trials.length} |` : ""}${compared ? ` ${s.baseline === null ? "\u2013" : pct(s.baseline)} |` : ""} ${[s.review ? "needs review" : "", compared || s.change !== "new" ? CHANGE[s.change] : "", url2 ? `[timeline](${url2})` : ""].filter(Boolean).join(" \xB7 ")} |`);
   }
   for (const s of failing) {
     lines.push("", `<details><summary>Why <b>${cell(s.id)}</b> failed</summary>`, "");
     const seen = /* @__PURE__ */ new Map();
     for (const t of s.trials.filter((x) => !x.pass)) {
-      const reasons = [...t.problem ? [cell(t.problem)] : [], ...t.checks.filter((c) => c.pass === false).map((c) => `**${cell(c.name)}**: ${cell(c.detail)}`)];
+      const reasons = [...t.problem ? [cell(t.problem)] : [], ...t.checks.filter((c) => c.pass === false || c.review).map((c) => `**${cell(c.name)}**: ${cell(c.detail)}`)];
       for (const x of reasons) seen.set(x, (seen.get(x) ?? 0) + 1);
     }
     for (const [reason, n] of seen) lines.push(`- ${reason}${many ? ` (${n} of ${s.trials.length} trials)` : ""}`);
     lines.push("", "</details>");
   }
+  const warned = r.scenarios.flatMap((s) => [...new Set(s.trials.flatMap((t) => t.warnings ?? []))].map((w) => `- **${cell(s.id)}**: ${cell(w)}`));
+  if (warned.length) lines.push("", "**Warnings** (these don't fail the check)", "", ...warned);
   const rules = [...many || r.minPassRate < 1 ? [`a scenario passes at ${pct(r.minPassRate)} or more`] : [], ...r.failOn === "regression" ? ["failures that already exist on the base branch don't block"] : []];
   lines.push("", `<sub>${[`${r.seconds}s`, ...r.context.sha ? [`commit ${r.context.sha.slice(0, 7)}`] : [], ...rules].join(" \xB7 ")}</sub>`);
   return `${lines.join("\n")}
@@ -27260,14 +27265,16 @@ async function runTrial(item, n, cfg, deps) {
     const env = agentEnv(process.env, sandbox.env, { TWINSTACK_TASK: task, TWINSTACK_RUN_ID: id, TWINSTACK_SCENARIO: item.id, TWINSTACK_MCP_URL: sandbox.mcpUrl, TWINSTACK_MCP_TOKEN: sandbox.mcpToken });
     const agent = await runAgent(cfg.agent, cfg.dir, env, cfg.timeout);
     const graded = await retry(() => api.request("POST", `/v1/runs/${id}/complete`, { advance: true }), deps);
-    const checks = graded.report.results.map(({ name: n2, pass: pass2, detail }) => ({ name: n2, pass: pass2, detail }));
+    const checks = graded.report.results.map(({ name: n2, pass: pass2, review: review2, detail }) => ({ name: n2, pass: pass2, ...review2 ? { review: review2 } : {}, detail }));
+    const warnings = [...checks.filter((k) => k.pass === null).map((k) => k.review ? `Needs review, "${k.name}": ${k.detail}` : `"${k.name}" didn't run, so it hasn't passed: ${k.detail}`), ...(graded.report.warnings ?? []).map((w) => `${w.title}. ${w.detail}`)];
     const problem = agent.timedOut ? `the agent was stopped after ${cfg.timeout / 1e3}s` : void 0;
-    const pass = graded.report.pass && !problem;
-    log(`${pass ? "\u2713" : "\u2717"} ${name} (${seconds()}s)${problem ? `: ${problem}` : agent.code ? `: the agent exited with ${agent.code}` : ""}`);
+    const review = graded.report.pass && !problem && checks.some((k) => k.review);
+    const pass = graded.report.pass && !problem && !(review && cfg.needs_review === "fail");
+    log(`${!pass ? "\u2717" : review ? "?" : "\u2713"} ${name} (${seconds()}s)${review ? ": needs review" : ""}${problem ? `: ${problem}` : agent.code ? `: the agent exited with ${agent.code}` : ""}`);
     if (!pass && agent.output.trim()) log(`--- last output of the agent on ${name}
 ${agent.output.trim().slice(-3e3)}
 ---`);
-    return { pass, run: id, url: graded.timeline ?? null, checks, seconds: seconds(), ...problem ? { problem } : {} };
+    return { pass, ...review ? { review } : {}, run: id, url: graded.timeline ?? null, checks, ...warnings.length ? { warnings } : {}, seconds: seconds(), ...problem ? { problem } : {} };
   } catch (e) {
     if (run) await api.request("DELETE", `/v1/sandboxes/${run.sandbox.id}`).catch(() => void 0);
     const s = status(e);
@@ -27277,7 +27284,7 @@ ${agent.output.trim().slice(-3e3)}
     return { pass: false, run: run?.id ?? null, url: null, checks: [], seconds: seconds(), problem };
   }
 }
-async function baselines(ids, deps) {
+async function baselines(ids, deps, strict = false) {
   const out = /* @__PURE__ */ new Map();
   const { base, sha } = deps.context;
   if (!base) return out;
@@ -27287,7 +27294,7 @@ async function baselines(ids, deps) {
       const { data } = await deps.api.request("GET", `/v1/runs?${q}`);
       const runs = data.filter((r) => r.pass !== null && r.labels.sha !== sha);
       const latest = runs.filter((r) => r.labels.sha === runs[0]?.labels.sha);
-      if (latest.length) out.set(id, latest.filter((r) => r.pass).length / latest.length);
+      if (latest.length) out.set(id, latest.filter((r) => r.pass && !(strict && r.review)).length / latest.length);
     })
   ).catch((e) => deps.log(`Couldn't read results for ${base}, so there's nothing to compare with: ${e.message}`));
   return out;
@@ -27322,14 +27329,14 @@ async function runCi(cfg, deps) {
   };
   await Promise.all(Array.from({ length: Math.min(cfg.concurrency, jobs.length) }, worker));
   if (stop) throw stop;
-  const before = await baselines(items.map((i) => i.id), deps);
+  const before = await baselines(items.map((i) => i.id), deps, cfg.needs_review === "fail");
   const scenarios = items.map((item) => {
     const t = trials.get(item.id);
     const passed = t.filter((x) => x.pass).length;
     const rate = passed / t.length;
     const ok = rate >= cfg.min_pass_rate;
     const baseline = before.get(item.id) ?? null;
-    return { id: item.id, title: item.title, trials: t, passed, rate, ok, baseline, change: changeOf(ok, baseline, cfg.min_pass_rate) };
+    return { id: item.id, title: item.title, trials: t, passed, rate, ok, review: ok && t.some((x) => x.review), baseline, change: changeOf(ok, baseline, cfg.min_pass_rate) };
   });
   const blocking = scenarios.filter((s) => !s.ok && !(cfg.fail_on === "regression" && s.change === "still failing"));
   return { pass: blocking.length === 0, minPassRate: cfg.min_pass_rate, failOn: cfg.fail_on, trials: cfg.trials, context: deps.context, scenarios, seconds: Math.round((Date.now() - t0) / 1e3) };
@@ -27346,7 +27353,7 @@ var command = (kind, text) => console.log(`::${kind}::${text.replace(/%/g, "%25"
 function apiClient(baseUrl, key) {
   return {
     async request(method, path, body) {
-      const res = await fetch(`${baseUrl.replace(/\/$/, "")}${path}`, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "user-agent": "twinstack-action/0.1.0" }, body: body === void 0 ? void 0 : JSON.stringify(body) });
+      const res = await fetch(`${baseUrl.replace(/\/$/, "")}${path}`, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "user-agent": "twinstack-action/1.1.0" }, body: body === void 0 ? void 0 : JSON.stringify(body) });
       const text = await res.text();
       let json2 = null;
       try {
@@ -27383,6 +27390,7 @@ function publish(env, report, markdown) {
   (0, import_node_fs3.writeFileSync)(file2, JSON.stringify(report, null, 2));
   const rate = report.scenarios.filter((s) => s.ok).length / report.scenarios.length;
   if (env.GITHUB_OUTPUT) (0, import_node_fs3.appendFileSync)(env.GITHUB_OUTPUT, `passed=${report.pass}
+needs-review=${report.scenarios.some((s) => s.review)}
 pass-rate=${rate}
 report=${file2}
 `);
@@ -27406,7 +27414,8 @@ async function runAction(env) {
       scenarios: input2(env, "scenarios").split(/[\n,]/).map((s) => s.trim()).filter(Boolean),
       trials: input2(env, "trials"),
       min_pass_rate: input2(env, "min-pass-rate"),
-      fail_on: input2(env, "fail-on")
+      fail_on: input2(env, "fail-on"),
+      needs_review: input2(env, "needs-review")
     });
     const report = await runCi(cfg, { api: apiClient(input2(env, "base-url") || "https://api.twinstack.dev", key), context: gitContext(env, event), log: (l) => console.log(l) });
     const markdown = markdownReport(report);
@@ -27416,6 +27425,7 @@ async function runAction(env) {
       await comment(env, token, pr.number, markdown).catch((e) => command("warning", `Couldn't comment on the pull request (${e.message}). Give the job \`permissions: pull-requests: write\`. The results are in the job summary.`));
     }
     if (!report.pass) command("error", `Twinstack: ${headline(report)}`);
+    else if (report.scenarios.some((s) => s.review)) command("warning", `Twinstack: ${headline(report)}. The judge wasn't sure about something the agent wrote, so read it.`);
     return report.pass ? 0 : 1;
   } catch (e) {
     command("error", e.message);

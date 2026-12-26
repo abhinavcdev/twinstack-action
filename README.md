@@ -51,15 +51,15 @@ Each pull request gets one comment: what passed, what failed and why, and how th
 |---|---|---|
 | `api-key` | required | Your Twinstack API key |
 | `config` | `twinstack.yml` | Path to the config file |
-| `agent`, `scenarios`, `trials`, `min-pass-rate`, `fail-on` | from the config file | Override the config file. `scenarios` takes one per line |
+| `agent`, `scenarios`, `trials`, `min-pass-rate`, `fail-on`, `needs-review` | from the config file | Override the config file. `scenarios` takes one per line |
 | `comment` | `true` | Comment the results on the pull request |
 | `github-token` | the job's token | Token used for the comment |
 
-`fail-on: regression` lets scenarios that already fail on the base branch through. New failures, and ones with nothing to compare with, still block. The config file also takes `concurrency` (2) and `timeout` (10m).
+`fail-on: regression` lets scenarios that already fail on the base branch through. New failures, and ones with nothing to compare with, still block. When no check failed but the built-in judge wasn't sure about something the agent wrote, the result is "Needs review". That gives a warning; `needs-review: fail` blocks instead. The config file also takes `concurrency` (2) and `timeout` (10m).
 
 ## Outputs
 
-`passed` (`true` or `false`), `pass-rate` (0 to 1) and `report` (path of the full results as JSON).
+`passed` (`true` or `false`), `pass-rate` (0 to 1), `needs-review` (`true` when someone should read a message) and `report` (path of the full results as JSON).
 
 ## Forks
 
